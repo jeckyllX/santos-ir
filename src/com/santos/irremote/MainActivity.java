@@ -41,13 +41,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
 
     private static final String PREFS_NAME = "santos_ir_prefs";
-    private static final String KEY_LAST_PROFILE = "last_profile";
-    private static final String KEY_LAST_DB_PATH = "last_db_path";
+    private static final String KEY_FAVORITES = "favorites_json";
+    private static final String KEY_LAST_ID = "last_remote_id";
     private static final String KEY_CUSTOM_BUTTONS = "custom_buttons_json";
+
+    private static final String ID_CUSTOM = "custom:raw";
 
     private static final int BG_DARK = Color.parseColor("#0B1120");
     private static final int BG_PANEL = Color.parseColor("#111827");
@@ -62,62 +65,83 @@ public class MainActivity extends Activity {
     private static final int COLOR_ERR = Color.parseColor("#EF4444");
     private static final int COLOR_NETFLIX = Color.parseColor("#B91C1C");
 
+    /** Unified entry for Favorites, Built-in profiles, Flipper-IRDB remotes, and Custom tab. */
+    private static final class RemoteRef {
+        final String id;       // "builtin:0", "db:<path>", or "custom:raw"
+        final String label;
+        final String category;
+        final IrdbParser.DbEntry dbEntry;
+        final int builtinIdx;
+
+        RemoteRef(String id, String label, String category, int builtinIdx, IrdbParser.DbEntry dbEntry) {
+            this.id = id;
+            this.label = label;
+            this.category = category;
+            this.builtinIdx = builtinIdx;
+            this.dbEntry = dbEntry;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private List<IrDatabase.IrProfile> profiles;
+    private List<IrDatabase.IrProfile> builtinProfiles;
     private List<IrdbParser.DbEntry> dbEntries = new ArrayList<IrdbParser.DbEntry>();
+    private List<RemoteRef> favorites = new ArrayList<RemoteRef>();
+
     private LinearLayout contentContainer;
     private TextView statusText;
     private TextView protoText;
-    private Spinner headerSpinner;
-    private TextView dbTitleView;
+    private Spinner favSpinner;
+    private ArrayAdapter<RemoteRef> favAdapter;
+    private Button starBtn;
+    private Button browseBtn;
     private SharedPreferences prefs;
-    private int currentProfileIdx = 0;
-    private boolean showingDbProfile = false;
+
+    private String currentId = "builtin:5"; // Hisense TV (EU 0x00BF)
+    private boolean suppressSpinnerCallback = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        profiles = IrDatabase.getProfiles();
-        currentProfileIdx = Math.min(prefs.getInt(KEY_LAST_PROFILE, 0), profiles.size());
+        builtinProfiles = IrDatabase.getProfiles();
+        favorites = loadFavorites();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_DARK);
 
-        // Compact top bar
+        // Single clean top bar: Title | Favorites dropdown | ★ | Browse ALL | SCAN
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(Color.parseColor("#070B14"));
-        header.setPadding(dp(16), dp(10), dp(16), dp(10));
+        header.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         TextView title = new TextView(this);
         title.setText("Santos IR");
         title.setTextColor(TEXT_PRIMARY);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         title.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.rightMargin = dp(14);
+        titleLp.rightMargin = dp(12);
         header.addView(title, titleLp);
 
-        List<String> names = new ArrayList<String>();
-        for (IrDatabase.IrProfile p : profiles) {
-            names.add(p.category + "  •  " + p.name);
-        }
-        names.add("Custom  •  Raw / Pronto Hex");
-
-        Spinner spinner = new Spinner(this);
-        headerSpinner = spinner;
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
+        favSpinner = new Spinner(this);
+        favAdapter = new ArrayAdapter<RemoteRef>(this, android.R.layout.simple_spinner_item, favorites) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 TextView tv = (TextView) super.getView(position, convertView, parent);
                 tv.setTextColor(TEXT_PRIMARY);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                tv.setSingleLine(true);
                 tv.setPadding(dp(12), dp(6), dp(12), dp(6));
                 return tv;
             }
@@ -132,65 +156,51 @@ public class MainActivity extends Activity {
                 return tv;
             }
         };
-        spinner.setAdapter(adapter);
-        spinner.setBackground(roundShape(BG_BTN, dp(10)));
-        spinner.setSelection(currentProfileIdx);
-        header.addView(spinner, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        favSpinner.setAdapter(favAdapter);
+        favSpinner.setBackground(roundShape(BG_BTN, dp(10)));
+        header.addView(favSpinner, new LinearLayout.LayoutParams(0, dp(42), 1f));
 
-        final Button dbBtn = makePill("IR DB", IrDatabase.Style.ACCENT, 13, 10);
-        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(dp(96), dp(42));
-        dbLp.leftMargin = dp(10);
-        dbBtn.setOnClickListener(new View.OnClickListener() {
+        starBtn = makePill("★", IrDatabase.Style.WARN, 18, 10);
+        LinearLayout.LayoutParams starLp = new LinearLayout.LayoutParams(dp(46), dp(42));
+        starLp.leftMargin = dp(8);
+        starBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showDbPickerDialog();
+                toggleFavoriteCurrent();
             }
         });
-        header.addView(dbBtn, dbLp);
+        header.addView(starBtn, starLp);
 
-        Button testBtn = makePill("TEST", IrDatabase.Style.WARN, 13, 10);
-        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(dp(74), dp(42));
-        testLp.leftMargin = dp(8);
-        testBtn.setOnClickListener(new View.OnClickListener() {
+        browseBtn = makePill("ALL", IrDatabase.Style.ACCENT, 13, 10);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(dp(106), dp(42));
+        brLp.leftMargin = dp(8);
+        browseBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                transmit("TEST", "38000,9000,4500,560,560");
+                showUnifiedBrowser();
             }
         });
-        header.addView(testBtn, testLp);
+        header.addView(browseBtn, brLp);
 
-        // Load 1665-remote Flipper-IRDB index asynchronously
-        executor.execute(new Runnable() {
+        Button scanBtn = makePill("SCAN", IrDatabase.Style.NORMAL, 13, 10);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(dp(74), dp(42));
+        scLp.leftMargin = dp(8);
+        scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void run() {
-                final List<IrdbParser.DbEntry> loaded = IrdbParser.loadIndex(MainActivity.this);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        dbEntries = loaded;
-                        dbBtn.setText("DB (" + loaded.size() + ")");
-                        String lastPath = prefs.getString(KEY_LAST_DB_PATH, null);
-                        if (lastPath != null && !lastPath.isEmpty()) {
-                            for (IrdbParser.DbEntry e : loaded) {
-                                if (lastPath.equals(e.path)) {
-                                    openDbEntry(e, false);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
+            public void onClick(View v) {
+                showAutoScanDialog();
             }
         });
+        header.addView(scanBtn, scLp);
 
         root.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Subtle status strip
+        // Status strip
         LinearLayout infoBar = new LinearLayout(this);
         infoBar.setOrientation(LinearLayout.HORIZONTAL);
         infoBar.setGravity(Gravity.CENTER_VERTICAL);
-        infoBar.setPadding(dp(18), dp(6), dp(18), dp(6));
+        infoBar.setPadding(dp(16), dp(6), dp(16), dp(6));
         infoBar.setBackgroundColor(Color.parseColor("#0D1526"));
 
         protoText = new TextView(this);
@@ -208,7 +218,7 @@ public class MainActivity extends Activity {
         root.addView(infoBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Main remote body
+        // Body
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         contentContainer = new LinearLayout(this);
@@ -220,32 +230,563 @@ public class MainActivity extends Activity {
 
         setContentView(root);
 
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        favSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (showingDbProfile) {
-                    showingDbProfile = false;
-                    return;
-                }
-                currentProfileIdx = pos;
-                prefs.edit().putInt(KEY_LAST_PROFILE, pos).remove(KEY_LAST_DB_PATH).apply();
-                if (pos < profiles.size()) {
-                    renderProfile(profiles.get(pos));
-                } else {
-                    renderCustomTab();
-                }
+                if (suppressSpinnerCallback || pos < 0 || pos >= favorites.size()) return;
+                openRemote(favorites.get(pos), false);
             }
 
             @Override
             public void onNothingSelected(AdapterView<?> parent) {}
         });
+
+        // Open last used remote right away
+        currentId = prefs.getString(KEY_LAST_ID, findDefaultHisenseId());
+        RemoteRef initial = findInFavorites(currentId);
+        if (initial != null) {
+            selectSpinnerById(initial.id);
+            openRemote(initial, false);
+        } else if (!favorites.isEmpty()) {
+            openRemote(favorites.get(0), false);
+        }
+
+        // Load 1,665 Flipper-IRDB index in background
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<IrdbParser.DbEntry> loaded = IrdbParser.loadIndex(MainActivity.this);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        dbEntries = loaded;
+                        int total = builtinProfiles.size() + loaded.size();
+                        browseBtn.setText("ALL (" + total + ")");
+                        if (currentId.startsWith("db:")) {
+                            String path = currentId.substring(3);
+                            for (IrdbParser.DbEntry e : loaded) {
+                                if (path.equals(e.path)) {
+                                    RemoteRef ref = new RemoteRef(currentId, e.brand + " " + e.model, e.displayCategory(), -1, e);
+                                    openRemote(ref, false);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private String findDefaultHisenseId() {
+        for (int i = 0; i < builtinProfiles.size(); i++) {
+            if (builtinProfiles.get(i).name.toLowerCase().contains("hisense")) {
+                return "builtin:" + i;
+            }
+        }
+        return "builtin:0";
+    }
+
+    private List<RemoteRef> loadFavorites() {
+        List<RemoteRef> list = new ArrayList<RemoteRef>();
+        String raw = prefs.getString(KEY_FAVORITES, null);
+        if (raw != null) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    String id = o.getString("id");
+                    String label = o.getString("label");
+                    String cat = o.optString("cat", "Remote");
+                    if (id.startsWith("builtin:")) {
+                        int idx = Integer.parseInt(id.substring(8));
+                        if (idx >= 0 && idx < builtinProfiles.size()) {
+                            list.add(new RemoteRef(id, label, cat, idx, null));
+                        }
+                    } else if (id.startsWith("db:")) {
+                        String path = id.substring(3);
+                        String brand = o.optString("brand", label);
+                        String model = o.optString("model", "");
+                        IrdbParser.DbEntry de = new IrdbParser.DbEntry(cat, brand, model, path);
+                        list.add(new RemoteRef(id, label, cat, -1, de));
+                    } else if (ID_CUSTOM.equals(id)) {
+                        list.add(new RemoteRef(id, label, "Custom", -1, null));
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (list.isEmpty()) {
+            // Sensible default favorites: Hisense TV, Samsung TV, Samsung AC, Unical/Midea AC, TCL TV, Custom
+            for (int i = 0; i < builtinProfiles.size(); i++) {
+                IrDatabase.IrProfile p = builtinProfiles.get(i);
+                String n = p.name.toLowerCase();
+                if (n.contains("hisense") || n.equals("samsung tv") || n.equals("samsung ac")
+                        || n.contains("unical") || n.equals("tcl tv")) {
+                    list.add(new RemoteRef("builtin:" + i, p.name, p.category, i, null));
+                }
+            }
+            list.add(new RemoteRef(ID_CUSTOM, "Custom / Raw / Pronto", "Custom", -1, null));
+            saveFavorites(list);
+        }
+        return list;
+    }
+
+    private void saveFavorites(List<RemoteRef> list) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (RemoteRef r : list) {
+                JSONObject o = new JSONObject();
+                o.put("id", r.id);
+                o.put("label", r.label);
+                o.put("cat", r.category);
+                if (r.dbEntry != null) {
+                    o.put("brand", r.dbEntry.brand);
+                    o.put("model", r.dbEntry.model);
+                }
+                arr.put(o);
+            }
+            prefs.edit().putString(KEY_FAVORITES, arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private RemoteRef findInFavorites(String id) {
+        for (RemoteRef r : favorites) {
+            if (r.id.equals(id)) return r;
+        }
+        return null;
+    }
+
+    private void selectSpinnerById(String id) {
+        for (int i = 0; i < favorites.size(); i++) {
+            if (favorites.get(i).id.equals(id)) {
+                suppressSpinnerCallback = true;
+                favSpinner.setSelection(i);
+                suppressSpinnerCallback = false;
+                return;
+            }
+        }
+    }
+
+    private void updateStarButton() {
+        boolean isFav = findInFavorites(currentId) != null;
+        starBtn.setText(isFav ? "★" : "☆");
+        GradientDrawable content = roundShape(isFav ? COLOR_WARN : BG_BTN, dp(10));
+        starBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#55FFFFFF")), content, null));
+    }
+
+    private RemoteRef lastOpenedRef = null;
+
+    private void toggleFavoriteCurrent() {
+        if (lastOpenedRef == null) return;
+        RemoteRef existing = findInFavorites(currentId);
+        if (existing != null) {
+            if (favorites.size() <= 1) {
+                Toast.makeText(this, "Keep at least 1 favorite", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            favorites.remove(existing);
+            saveFavorites(favorites);
+            favAdapter.notifyDataSetChanged();
+            setStatus(true, "● Removed from ★ Favorites");
+        } else {
+            favorites.add(0, lastOpenedRef);
+            saveFavorites(favorites);
+            favAdapter.notifyDataSetChanged();
+            selectSpinnerById(lastOpenedRef.id);
+            setStatus(true, "● Added to ★ Favorites");
+        }
+        updateStarButton();
+    }
+
+    private void addAndSelectFavorite(RemoteRef ref) {
+        if (findInFavorites(ref.id) == null) {
+            favorites.add(0, ref);
+            saveFavorites(favorites);
+            favAdapter.notifyDataSetChanged();
+        }
+        selectSpinnerById(ref.id);
+        openRemote(ref, true);
+    }
+
+    private void openRemote(final RemoteRef ref, boolean saveLast) {
+        lastOpenedRef = ref;
+        currentId = ref.id;
+        if (saveLast) {
+            prefs.edit().putString(KEY_LAST_ID, ref.id).apply();
+        }
+        updateStarButton();
+
+        if (ID_CUSTOM.equals(ref.id)) {
+            renderCustomTab();
+            return;
+        }
+        if (ref.builtinIdx >= 0 && ref.builtinIdx < builtinProfiles.size()) {
+            renderProfile(builtinProfiles.get(ref.builtinIdx));
+            return;
+        }
+        if (ref.dbEntry != null) {
+            statusText.setTextColor(TEXT_MUTED);
+            statusText.setText("● Loading " + ref.label + "...");
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final IrDatabase.IrProfile profile = IrdbParser.loadProfile(MainActivity.this, ref.dbEntry);
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (profile == null || profile.buttons.isEmpty()) {
+                                setStatus(false, "● No supported signals in " + ref.label);
+                                return;
+                            }
+                            renderProfile(profile);
+                            protoText.setText(ref.label + "  •  " + profile.protocolInfo);
+                            setStatus(true, "● Loaded " + profile.buttons.size() + " buttons");
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void showUnifiedBrowser() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG_DARK);
+        box.setPadding(dp(16), dp(14), dp(16), dp(10));
+
+        final List<String> cats = new ArrayList<String>();
+        cats.add("All");
+        cats.add("Built-in");
+        for (String c : IrdbParser.getCategories(dbEntries)) {
+            if (!"All".equals(c)) cats.add(c);
+        }
+        List<String> catLabels = new ArrayList<String>();
+        for (String c : cats) catLabels.add(c.replace('_', ' '));
+
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final Spinner catSpinner = new Spinner(this);
+        ArrayAdapter<String> catAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, catLabels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(TEXT_PRIMARY);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+                return tv;
+            }
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setBackgroundColor(BG_BTN);
+                tv.setTextColor(TEXT_PRIMARY);
+                tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return tv;
+            }
+        };
+        catSpinner.setAdapter(catAdapter);
+        catSpinner.setBackground(roundShape(BG_BTN, dp(8)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(200), dp(42));
+        cLp.rightMargin = dp(10);
+        filterRow.addView(catSpinner, cLp);
+
+        final EditText search = new EditText(this);
+        search.setHint("Search brand or model (Samsung, Hisense, Midea, LG...)");
+        search.setTextColor(TEXT_PRIMARY);
+        search.setHintTextColor(TEXT_MUTED);
+        search.setSingleLine(true);
+        search.setBackground(roundShape(BG_BTN, dp(8)));
+        search.setPadding(dp(12), dp(8), dp(12), dp(8));
+        filterRow.addView(search, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+        box.addView(filterRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView countText = new TextView(this);
+        countText.setTextColor(TEXT_MUTED);
+        countText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams cntLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cntLp.topMargin = dp(8);
+        cntLp.bottomMargin = dp(6);
+        box.addView(countText, cntLp);
+
+        final List<RemoteRef> filtered = new ArrayList<RemoteRef>();
+        final ArrayAdapter<RemoteRef> listAdapter = new ArrayAdapter<RemoteRef>(
+                this, android.R.layout.simple_list_item_1, filtered) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                RemoteRef r = filtered.get(position);
+                String star = findInFavorites(r.id) != null ? "★ " : "";
+                tv.setText(star + r.label + "   [" + r.category + "]");
+                tv.setTextColor(TEXT_PRIMARY);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+                return tv;
+            }
+        };
+
+        ListView lv = new ListView(this);
+        lv.setAdapter(listAdapter);
+        box.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+
+        final Runnable refilter = new Runnable() {
+            @Override
+            public void run() {
+                String cat = cats.get(catSpinner.getSelectedItemPosition());
+                String q = search.getText().toString().trim().toLowerCase();
+                filtered.clear();
+
+                // Built-in profiles + Custom
+                if ("All".equals(cat) || "Built-in".equals(cat)) {
+                    for (int i = 0; i < builtinProfiles.size(); i++) {
+                        IrDatabase.IrProfile p = builtinProfiles.get(i);
+                        String hay = (p.name + " " + p.category + " built-in").toLowerCase();
+                        if (q.isEmpty() || hay.contains(q)) {
+                            filtered.add(new RemoteRef("builtin:" + i, p.name, "Built-in • " + p.category, i, null));
+                        }
+                    }
+                    if (q.isEmpty() || "custom raw pronto".contains(q)) {
+                        filtered.add(new RemoteRef(ID_CUSTOM, "Custom / Raw / Pronto Hex", "Custom", -1, null));
+                    }
+                }
+                // Flipper-IRDB
+                if (!"Built-in".equals(cat)) {
+                    for (IrdbParser.DbEntry e : dbEntries) {
+                        if (!"All".equals(cat) && !cat.equals(e.category)) continue;
+                        if (!q.isEmpty()) {
+                            String hay = (e.brand + " " + e.model + " " + e.category).toLowerCase();
+                            if (!hay.contains(q)) continue;
+                        }
+                        filtered.add(new RemoteRef("db:" + e.path, e.brand + " " + e.model, e.displayCategory(), -1, e));
+                    }
+                }
+                countText.setText(filtered.size() + " remote" + (filtered.size() == 1 ? "" : "s") + " — tap to open (use ★ to pin)");
+                listAdapter.notifyDataSetChanged();
+            }
+        };
+
+        catSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) { refilter.run(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { refilter.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        refilter.run();
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("All Remotes  •  " + (builtinProfiles.size() + dbEntries.size()))
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .create();
+
+        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                RemoteRef chosen = filtered.get(position);
+                dlg.dismiss();
+                openRemote(chosen, true);
+                selectSpinnerById(chosen.id);
+            }
+        });
+        dlg.show();
+    }
+
+    /**
+     * Auto-Scan Power detector: cycles through deduplicated POWER codes for
+     * a chosen category/brand so you can find a matching remote without knowing the model.
+     */
+    private void showAutoScanDialog() {
+        final AtomicBoolean scanning = new AtomicBoolean(false);
+        final RemoteRef[] matchedRef = new RemoteRef[1];
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG_DARK);
+        box.setPadding(dp(18), dp(14), dp(18), dp(12));
+
+        TextView note = new TextView(this);
+        note.setText("GT-P5210 has no IR receiver, so Auto-Scan tests unique POWER codes from the database every 1.3s. Point at your device and tap IT WORKED! as soon as it reacts.");
+        note.setTextColor(TEXT_MUTED);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        box.addView(note);
+
+        final List<String> cats = IrdbParser.getCategories(dbEntries);
+        List<String> catLabels = new ArrayList<String>();
+        for (String c : cats) catLabels.add(c.replace('_', ' '));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = dp(10);
+
+        final Spinner catSp = new Spinner(this);
+        ArrayAdapter<String> catAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, catLabels) {
+            @Override public View getView(int pos, View cv, ViewGroup p) {
+                TextView tv = (TextView) super.getView(pos, cv, p);
+                tv.setTextColor(TEXT_PRIMARY);
+                tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+                return tv;
+            }
+            @Override public View getDropDownView(int pos, View cv, ViewGroup p) {
+                TextView tv = (TextView) super.getDropDownView(pos, cv, p);
+                tv.setBackgroundColor(BG_BTN);
+                tv.setTextColor(TEXT_PRIMARY);
+                tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return tv;
+            }
+        };
+        catSp.setAdapter(catAdapter);
+        catSp.setBackground(roundShape(BG_BTN, dp(8)));
+        int tvIdx = cats.indexOf("TVs");
+        if (tvIdx >= 0) catSp.setSelection(tvIdx);
+        LinearLayout.LayoutParams cspLp = new LinearLayout.LayoutParams(dp(180), dp(42));
+        cspLp.rightMargin = dp(10);
+        row.addView(catSp, cspLp);
+
+        final EditText brandFilter = new EditText(this);
+        brandFilter.setHint("Optional brand filter (e.g. Samsung, Unical, LG)");
+        brandFilter.setTextColor(TEXT_PRIMARY);
+        brandFilter.setHintTextColor(TEXT_MUTED);
+        brandFilter.setSingleLine(true);
+        brandFilter.setBackground(roundShape(BG_BTN, dp(8)));
+        brandFilter.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.addView(brandFilter, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        box.addView(row, rLp);
+
+        final TextView prog = new TextView(this);
+        prog.setText("Ready to scan");
+        prog.setTextColor(TEXT_PRIMARY);
+        prog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        prog.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pLp.topMargin = dp(16);
+        pLp.bottomMargin = dp(12);
+        box.addView(prog, pLp);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final Button startStop = makePill("START SCAN", IrDatabase.Style.ACCENT, 14, 10);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        sLp.rightMargin = dp(8);
+        btnRow.addView(startStop, sLp);
+
+        final Button workedBtn = makePill("IT WORKED! SAVE ★", IrDatabase.Style.POWER, 14, 10);
+        workedBtn.setEnabled(false);
+        btnRow.addView(workedBtn, new LinearLayout.LayoutParams(0, dp(52), 1f));
+        box.addView(btnRow);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Auto-Scan Power Codes")
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .create();
+
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface dialog) {
+                scanning.set(false);
+            }
+        });
+
+        startStop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (scanning.get()) {
+                    scanning.set(false);
+                    startStop.setText("START SCAN");
+                    return;
+                }
+                final String cat = cats.get(catSp.getSelectedItemPosition());
+                final String bf = brandFilter.getText().toString().trim().toLowerCase();
+                scanning.set(true);
+                startStop.setText("STOP");
+                workedBtn.setEnabled(true);
+                prog.setText("Building unique POWER list...");
+
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        Set<String> seenCodes = new HashSet<String>();
+                        List<RemoteRef> refs = new ArrayList<RemoteRef>();
+                        List<String> codes = new ArrayList<String>();
+
+                        for (IrdbParser.DbEntry e : dbEntries) {
+                            if (!"All".equals(cat) && !cat.equals(e.category)) continue;
+                            if (!bf.isEmpty() && !(e.brand + " " + e.model).toLowerCase().contains(bf)) continue;
+                            IrDatabase.IrProfile p = IrdbParser.loadProfile(MainActivity.this, e);
+                            if (p == null) continue;
+                            for (IrDatabase.IrButton b : p.buttons) {
+                                if (b.label.equals("POWER") || b.label.equals("OFF")) {
+                                    if (seenCodes.add(b.code)) {
+                                        refs.add(new RemoteRef("db:" + e.path, e.brand + " " + e.model, e.displayCategory(), -1, e));
+                                        codes.add(b.code);
+                                    }
+                                    break;
+                                }
+                            }
+                            if (!scanning.get()) break;
+                            if (codes.size() >= 120) break;
+                        }
+
+                        for (int i = 0; i < codes.size() && scanning.get(); i++) {
+                            final int idx = i;
+                            final RemoteRef r = refs.get(i);
+                            final int total = codes.size();
+                            matchedRef[0] = r;
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    prog.setText("Testing " + (idx + 1) + "/" + total + ": " + r.label);
+                                }
+                            });
+                            IrTransmitter.send(codes.get(i));
+                            try { Thread.sleep(1300); } catch (InterruptedException ignored) { break; }
+                        }
+
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (scanning.get()) {
+                                    scanning.set(false);
+                                    startStop.setText("START SCAN");
+                                    prog.setText(codes.isEmpty() ? "No matching POWER codes found." : "Scan finished (" + codes.size() + " tested).");
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        workedBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scanning.set(false);
+                if (matchedRef[0] != null) {
+                    dlg.dismiss();
+                    addAndSelectFavorite(matchedRef[0]);
+                    setStatus(true, "● Saved " + matchedRef[0].label + " to ★ Favorites!");
+                }
+            }
+        });
+
+        dlg.show();
     }
 
     private void renderProfile(IrDatabase.IrProfile profile) {
         contentContainer.removeAllViews();
         protoText.setText(profile.protocolInfo);
 
-        // AC / Lighting / Fan use clean grouped cards; TVs / Streaming / Projectors / Audio use real 3-column remote layout
         boolean isRemoteLayout = !profile.category.equals("A/C")
                 && !profile.category.equals("Lighting")
                 && !profile.category.equals("Fan");
@@ -260,21 +801,22 @@ public class MainActivity extends Activity {
     private void renderTvRemote(IrDatabase.IrProfile profile) {
         Map<String, IrDatabase.IrButton> byKey = new LinkedHashMap<String, IrDatabase.IrButton>();
         for (IrDatabase.IrButton b : profile.buttons) {
-            byKey.put(b.label.toUpperCase(), b);
+            String k = b.label.toUpperCase();
+            if (!byKey.containsKey(k)) {
+                byKey.put(k, b);
+            }
         }
         Set<IrDatabase.IrButton> used = new HashSet<IrDatabase.IrButton>();
 
-        // 3-column physical remote layout
         LinearLayout columns = new LinearLayout(this);
         columns.setOrientation(LinearLayout.HORIZONTAL);
         columns.setGravity(Gravity.TOP);
 
-        // ─── LEFT PANEL: Power / Source / Mute + VOL/CH Rockers + Media ───
+        // LEFT: Power/Source/Mute + VOL/CH Rockers + Media
         LinearLayout left = makePanel();
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         leftLp.rightMargin = dp(10);
 
-        // Top row: POWER | SOURCE | MUTE
         IrDatabase.IrButton pwr = take(byKey, used, "POWER", "POWER ON", "ON / OFF");
         IrDatabase.IrButton src = take(byKey, used, "SOURCE", "INPUT");
         IrDatabase.IrButton mute = take(byKey, used, "MUTE", "A/V MUTE");
@@ -290,7 +832,6 @@ public class MainActivity extends Activity {
             left.addView(topRow, trLp);
         }
 
-        // Real vertical VOL and CH rockers side by side
         IrDatabase.IrButton volUp = take(byKey, used, "VOL +");
         IrDatabase.IrButton volDn = take(byKey, used, "VOL -");
         IrDatabase.IrButton chUp = take(byKey, used, "CH +");
@@ -315,7 +856,6 @@ public class MainActivity extends Activity {
             left.addView(rockers, rLp);
         }
 
-        // Media transport strip
         IrDatabase.IrButton rew = take(byKey, used, "REW", "PREV");
         IrDatabase.IrButton play = take(byKey, used, "PLAY", "PLAY/PAUSE");
         IrDatabase.IrButton pause = take(byKey, used, "PAUSE");
@@ -334,7 +874,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        // ─── CENTER PANEL: True 3×3 Cross D-Pad ───
+        // CENTER: True 3×3 Cross D-Pad
         LinearLayout center = makePanel();
         center.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams centerLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
@@ -373,7 +913,6 @@ public class MainActivity extends Activity {
         dLp.bottomMargin = dp(12);
         center.addView(dpad, dLp);
 
-        // Quick App buttons row (Netflix / YouTube)
         IrDatabase.IrButton netflix = take(byKey, used, "NETFLIX");
         IrDatabase.IrButton youtube = take(byKey, used, "YOUTUBE");
         if (netflix != null || youtube != null) {
@@ -395,7 +934,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        // ─── RIGHT PANEL: Numpad + Extras / Alt Codes ───
+        // RIGHT: Numpad + Extras
         LinearLayout right = makePanel();
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f);
 
@@ -432,7 +971,6 @@ public class MainActivity extends Activity {
             right.addView(numpad, npLp);
         }
 
-        // Remaining buttons (Alt Power, HDMI inputs, Subtitle, etc.)
         List<IrDatabase.IrButton> extras = new ArrayList<IrDatabase.IrButton>();
         for (IrDatabase.IrButton b : profile.buttons) {
             if (!used.contains(b)) extras.add(b);
@@ -508,9 +1046,7 @@ public class MainActivity extends Activity {
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         lbl.setTypeface(null, Typeface.BOLD);
         lbl.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
-        box.addView(lbl, lblLp);
+        box.addView(lbl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
 
         Button minus = makePill("−", IrDatabase.Style.ACCENT, 26, 22);
         if (dnBtn != null) minus.setOnClickListener(clickFor(dnBtn));
@@ -525,7 +1061,6 @@ public class MainActivity extends Activity {
         lp.height = dp(82);
         lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
         lp.setMargins(dp(5), dp(5), dp(5), dp(5));
-
         if (data == null) {
             grid.addView(new View(this), lp);
             return;
@@ -728,168 +1263,6 @@ public class MainActivity extends Activity {
             }
             prefs.edit().putString(KEY_CUSTOM_BUTTONS, arr.toString()).apply();
         } catch (Exception ignored) {}
-    }
-
-    private void showDbPickerDialog() {
-        if (dbEntries.isEmpty()) {
-            Toast.makeText(this, "Loading IR database...", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(BG_DARK);
-        box.setPadding(dp(16), dp(14), dp(16), dp(10));
-
-        final List<String> cats = IrdbParser.getCategories(dbEntries);
-        List<String> catLabels = new ArrayList<String>();
-        for (String c : cats) catLabels.add(c.replace('_', ' '));
-
-        LinearLayout filterRow = new LinearLayout(this);
-        filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        filterRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        final Spinner catSpinner = new Spinner(this);
-        ArrayAdapter<String> catAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, catLabels) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(TEXT_PRIMARY);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                tv.setPadding(dp(10), dp(6), dp(10), dp(6));
-                return tv;
-            }
-            @Override
-            public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-                tv.setBackgroundColor(BG_BTN);
-                tv.setTextColor(TEXT_PRIMARY);
-                tv.setPadding(dp(12), dp(10), dp(12), dp(10));
-                return tv;
-            }
-        };
-        catSpinner.setAdapter(catAdapter);
-        catSpinner.setBackground(roundShape(BG_BTN, dp(8)));
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(220), dp(42));
-        cLp.rightMargin = dp(10);
-        filterRow.addView(catSpinner, cLp);
-
-        final EditText search = new EditText(this);
-        search.setHint("Search brand or model (e.g. Hisense, Samsung, LG, Midea)...");
-        search.setTextColor(TEXT_PRIMARY);
-        search.setHintTextColor(TEXT_MUTED);
-        search.setSingleLine(true);
-        search.setBackground(roundShape(BG_BTN, dp(8)));
-        search.setPadding(dp(12), dp(8), dp(12), dp(8));
-        filterRow.addView(search, new LinearLayout.LayoutParams(0, dp(42), 1f));
-
-        box.addView(filterRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        final TextView countText = new TextView(this);
-        countText.setTextColor(TEXT_MUTED);
-        countText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams cntLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cntLp.topMargin = dp(8);
-        cntLp.bottomMargin = dp(6);
-        box.addView(countText, cntLp);
-
-        final List<IrdbParser.DbEntry> filtered = new ArrayList<IrdbParser.DbEntry>();
-        final ArrayAdapter<IrdbParser.DbEntry> listAdapter = new ArrayAdapter<IrdbParser.DbEntry>(
-                this, android.R.layout.simple_list_item_1, filtered) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(TEXT_PRIMARY);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
-                return tv;
-            }
-        };
-
-        ListView lv = new ListView(this);
-        lv.setAdapter(listAdapter);
-        box.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
-
-        final Runnable refilter = new Runnable() {
-            @Override
-            public void run() {
-                String cat = cats.get(catSpinner.getSelectedItemPosition());
-                String q = search.getText().toString().trim().toLowerCase();
-                filtered.clear();
-                for (IrdbParser.DbEntry e : dbEntries) {
-                    if (!"All".equals(cat) && !cat.equals(e.category)) continue;
-                    if (!q.isEmpty()) {
-                        String hay = (e.brand + " " + e.model + " " + e.category).toLowerCase();
-                        if (!hay.contains(q)) continue;
-                    }
-                    filtered.add(e);
-                }
-                countText.setText(filtered.size() + " remote" + (filtered.size() == 1 ? "" : "s") + " found — tap to load");
-                listAdapter.notifyDataSetChanged();
-            }
-        };
-
-        catSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                refilter.run();
-            }
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { refilter.run(); }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-
-        refilter.run();
-
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Flipper-IRDB  •  " + dbEntries.size() + " Remotes")
-                .setView(box)
-                .setNegativeButton("Close", null)
-                .create();
-
-        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                IrdbParser.DbEntry chosen = filtered.get(position);
-                dlg.dismiss();
-                openDbEntry(chosen, true);
-            }
-        });
-
-        dlg.show();
-    }
-
-    private void openDbEntry(final IrdbParser.DbEntry entry, final boolean savePref) {
-        statusText.setTextColor(TEXT_MUTED);
-        statusText.setText("● Loading " + entry.brand + "...");
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final IrDatabase.IrProfile profile = IrdbParser.loadProfile(MainActivity.this, entry);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (profile == null || profile.buttons.isEmpty()) {
-                            setStatus(false, "● No supported signals in " + entry.model);
-                            return;
-                        }
-                        if (savePref) {
-                            prefs.edit().putString(KEY_LAST_DB_PATH, entry.path).apply();
-                        }
-                        showingDbProfile = true;
-                        renderProfile(profile);
-                        protoText.setText(profile.name + "  •  " + profile.protocolInfo);
-                        setStatus(true, "● Loaded " + profile.buttons.size() + " buttons");
-                    }
-                });
-            }
-        });
     }
 
     private void transmit(final String label, final String code) {
