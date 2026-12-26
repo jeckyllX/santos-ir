@@ -27,7 +27,7 @@ javac --release 8 -cp "$AJAR" -d "$OUT/classes" \
 
 "$BT/d8" --lib "$AJAR" --output "$OUT/dex" "$OUT"/classes/com/santos/irremote/*.class
 cp "$OUT/unaligned.apk" "$OUT/withdex.apk"
-(cd "$OUT/dex" && zip -q "$OUT/withdex.apk" classes.dex)
+(cd "$OUT/dex" && zip -q "../withdex.apk" classes.dex)
 "$BT/zipalign" -f -p 4 "$OUT/withdex.apk" "$OUT/aligned.apk"
 
 KS="debug.jks"

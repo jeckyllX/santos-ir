@@ -33,12 +33,17 @@ public final class IrTransmitter {
             return new SendResult(false, "Invalid pattern format (expected freq,p0,p1,...)");
         }
 
+        // Convert microsecond durations to carrier cycles (pulses) for Samsung sec_ir.
+        // Per LineageOS android_hardware_samsung consumerir.c (no MS_IR_SIGNAL):
+        //   pulse_count = us / (1000000 / carrier_freq)
+        String payload = toCarrierPulses(clean);
+
         // 1. Fast direct write (if app has system/write access)
         File node = new File(IR_SEND_PATH);
         if (node.canWrite()) {
             try {
                 FileWriter fw = new FileWriter(node);
-                fw.write(clean);
+                fw.write(payload);
                 fw.flush();
                 fw.close();
                 String res = readFile(IR_RESULT_PATH);
@@ -50,7 +55,7 @@ public final class IrTransmitter {
 
         // 2. Root write via addonsu (`su -c`)
         try {
-            String cmd = "printf '%s' '" + clean + "' > " + IR_SEND_PATH + " && cat " + IR_RESULT_PATH;
+            String cmd = "printf '%s' '" + payload + "' > " + IR_SEND_PATH + " && cat " + IR_RESULT_PATH;
             Process proc = new ProcessBuilder("su", "-c", cmd)
                     .redirectErrorStream(true)
                     .start();
@@ -74,6 +79,21 @@ public final class IrTransmitter {
         } catch (Exception e) {
             return new SendResult(false, "Error: " + e.getMessage());
         }
+    }
+
+    private static String toCarrierPulses(String usPattern) {
+        String[] parts = usPattern.split(",");
+        int freq = Integer.parseInt(parts[0]);
+        if (freq <= 0) return usPattern;
+        double factor = 1000000.0 / freq;
+        StringBuilder sb = new StringBuilder(usPattern.length());
+        sb.append(freq);
+        for (int i = 1; i < parts.length; i++) {
+            long us = Long.parseLong(parts[i]);
+            int pulses = (int) Math.max(1, Math.round(us / factor));
+            sb.append(',').append(pulses);
+        }
+        return sb.toString();
     }
 
     private static String readFile(String path) {

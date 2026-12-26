@@ -236,10 +236,15 @@ public final class IrDatabase {
 
     private static IrProfile tclGenericNecTv() {
         List<IrButton> b = new ArrayList<IrButton>();
-        b.add(new IrButton("POWER", IrEncoders.nec(0x00, 0x08), Style.POWER, "Main"));
-        b.add(new IrButton("SOURCE", IrEncoders.nec(0x00, 0x0B), Style.WARN, "Main"));
-        b.add(new IrButton("MUTE", IrEncoders.nec(0x00, 0x09), Style.WARN, "Main"));
-        b.add(new IrButton("INFO", IrEncoders.nec(0x00, 0x1A), Style.NORMAL, "Main"));
+        b.add(new IrButton("POWER (04FB 70)", IrEncoders.nec(0x04, 0x70), Style.POWER, "Main"));
+        b.add(new IrButton("POWER ON", IrEncoders.nec(0x04, 0x71), Style.ACCENT, "Main"));
+        b.add(new IrButton("POWER OFF", IrEncoders.nec(0x04, 0x72), Style.POWER, "Main"));
+        b.add(new IrButton("POWER ALT (00BF)", IrEncoders.nec(0x00, 0x0D), Style.POWER, "Main"));
+
+        b.add(new IrButton("POWER (00FF 08)", IrEncoders.nec(0x00, 0x08), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("POWER (04FB 08)", IrEncoders.nec(0x04, 0x08), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("SOURCE", IrEncoders.nec(0x00, 0x0B), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("MUTE", IrEncoders.nec(0x00, 0x09), Style.WARN, "Alt Power Codes"));
 
         b.add(new IrButton("VOL +", IrEncoders.nec(0x00, 0x02), Style.ACCENT, "Volume & Channel"));
         b.add(new IrButton("VOL -", IrEncoders.nec(0x00, 0x03), Style.ACCENT, "Volume & Channel"));
@@ -254,7 +259,7 @@ public final class IrDatabase {
         b.add(new IrButton("RIGHT", IrEncoders.nec(0x00, 0x06), Style.NORMAL, "Navigation"));
         b.add(new IrButton("BACK", IrEncoders.nec(0x00, 0x28), Style.NORMAL, "Navigation"));
         b.add(new IrButton("DOWN", IrEncoders.nec(0x00, 0x41), Style.NORMAL, "Navigation"));
-        return new IrProfile("Hisense / Generic NEC TV", "TV", "NEC • 38 kHz • addr 0x00FF", b);
+        return new IrProfile("Hisense / Generic NEC TV", "TV", "NEC • 38 kHz • pulses fixed (0x04FB / 0x00FF)", b);
     }
 
     private static IrProfile roku() {
