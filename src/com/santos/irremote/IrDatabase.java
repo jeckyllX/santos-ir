@@ -236,30 +236,38 @@ public final class IrDatabase {
 
     private static IrProfile tclGenericNecTv() {
         List<IrButton> b = new ArrayList<IrButton>();
-        b.add(new IrButton("POWER (04FB 70)", IrEncoders.nec(0x04, 0x70), Style.POWER, "Main"));
-        b.add(new IrButton("POWER ON", IrEncoders.nec(0x04, 0x71), Style.ACCENT, "Main"));
-        b.add(new IrButton("POWER OFF", IrEncoders.nec(0x04, 0x72), Style.POWER, "Main"));
-        b.add(new IrButton("POWER ALT (00BF)", IrEncoders.nec(0x00, 0x0D), Style.POWER, "Main"));
+        // Verified from Flipper-IRDB Hisense_55E7KQ / 32A4HAU / 65K3300UW / EN3Y39H / K321UW
+        b.add(new IrButton("POWER", IrEncoders.necExt(0x00, 0xBF, 0x0D), Style.POWER, "Main"));
+        b.add(new IrButton("SOURCE", IrEncoders.necExt(0x00, 0xBF, 0x12), Style.WARN, "Main"));
+        b.add(new IrButton("MUTE", IrEncoders.necExt(0x00, 0xBF, 0x0E), Style.WARN, "Main"));
+        b.add(new IrButton("GUIDE", IrEncoders.necExt(0x00, 0xBF, 0x1D), Style.NORMAL, "Main"));
 
-        b.add(new IrButton("POWER (00FF 08)", IrEncoders.nec(0x00, 0x08), Style.WARN, "Alt Power Codes"));
-        b.add(new IrButton("POWER (04FB 08)", IrEncoders.nec(0x04, 0x08), Style.WARN, "Alt Power Codes"));
-        b.add(new IrButton("SOURCE", IrEncoders.nec(0x00, 0x0B), Style.WARN, "Alt Power Codes"));
-        b.add(new IrButton("MUTE", IrEncoders.nec(0x00, 0x09), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("VOL +", IrEncoders.necExt(0x00, 0xBF, 0x44), Style.ACCENT, "Volume & Channel"));
+        b.add(new IrButton("VOL -", IrEncoders.necExt(0x00, 0xBF, 0x43), Style.ACCENT, "Volume & Channel"));
+        b.add(new IrButton("CH +", IrEncoders.necExt(0x00, 0xBF, 0x4A), Style.ACCENT, "Volume & Channel"));
+        b.add(new IrButton("CH -", IrEncoders.necExt(0x00, 0xBF, 0x4B), Style.ACCENT, "Volume & Channel"));
 
-        b.add(new IrButton("VOL +", IrEncoders.nec(0x00, 0x02), Style.ACCENT, "Volume & Channel"));
-        b.add(new IrButton("VOL -", IrEncoders.nec(0x00, 0x03), Style.ACCENT, "Volume & Channel"));
-        b.add(new IrButton("CH +", IrEncoders.nec(0x00, 0x00), Style.ACCENT, "Volume & Channel"));
-        b.add(new IrButton("CH -", IrEncoders.nec(0x00, 0x01), Style.ACCENT, "Volume & Channel"));
+        b.add(new IrButton("MENU", IrEncoders.necExt(0x00, 0xBF, 0x14), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("UP", IrEncoders.necExt(0x00, 0xBF, 0x16), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("EXIT", IrEncoders.necExt(0x00, 0xBF, 0x48), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("LEFT", IrEncoders.necExt(0x00, 0xBF, 0x19), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("OK", IrEncoders.necExt(0x00, 0xBF, 0x15), Style.ACCENT, "Navigation"));
+        b.add(new IrButton("RIGHT", IrEncoders.necExt(0x00, 0xBF, 0x18), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("SUBTITLE", IrEncoders.necExt(0x00, 0xBF, 0x1F), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("DOWN", IrEncoders.necExt(0x00, 0xBF, 0x17), Style.NORMAL, "Navigation"));
+        b.add(new IrButton("YOUTUBE", IrEncoders.necExt(0x00, 0xBF, 0xAA), Style.POWER, "Navigation"));
 
-        b.add(new IrButton("MENU", IrEncoders.nec(0x00, 0x43), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("UP", IrEncoders.nec(0x00, 0x40), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("HOME", IrEncoders.nec(0x00, 0x7C), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("LEFT", IrEncoders.nec(0x00, 0x07), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("OK", IrEncoders.nec(0x00, 0x44), Style.ACCENT, "Navigation"));
-        b.add(new IrButton("RIGHT", IrEncoders.nec(0x00, 0x06), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("BACK", IrEncoders.nec(0x00, 0x28), Style.NORMAL, "Navigation"));
-        b.add(new IrButton("DOWN", IrEncoders.nec(0x00, 0x41), Style.NORMAL, "Navigation"));
-        return new IrProfile("Hisense / Generic NEC TV", "TV", "NEC • 38 kHz • pulses fixed (0x04FB / 0x00FF)", b);
+        b.add(new IrButton("REW", IrEncoders.necExt(0x00, 0xBF, 0x58), Style.NORMAL, "Media & Apps"));
+        b.add(new IrButton("PLAY", IrEncoders.necExt(0x00, 0xBF, 0xA8), Style.ACCENT, "Media & Apps"));
+        b.add(new IrButton("PAUSE", IrEncoders.necExt(0x00, 0xBF, 0xA9), Style.ACCENT, "Media & Apps"));
+        b.add(new IrButton("FF", IrEncoders.necExt(0x00, 0xBF, 0x59), Style.NORMAL, "Media & Apps"));
+        b.add(new IrButton("STOP", IrEncoders.necExt(0x00, 0xBF, 0x5A), Style.WARN, "Media & Apps"));
+        b.add(new IrButton("NETFLIX", IrEncoders.necExt(0x00, 0xBF, 0x2D), Style.POWER, "Media & Apps"));
+
+        b.add(new IrButton("PWR US (04FB 08)", IrEncoders.nec(0x04, 0x08), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("PWR (04FB 70)", IrEncoders.nec(0x04, 0x70), Style.WARN, "Alt Power Codes"));
+        b.add(new IrButton("PWR (00FF 08)", IrEncoders.nec(0x00, 0x08), Style.WARN, "Alt Power Codes"));
+        return new IrProfile("Hisense TV (EU 0x00BF)", "TV", "NEC Ext • 38 kHz • addr 0x00BF (Flipper-IRDB)", b);
     }
 
     private static IrProfile roku() {
