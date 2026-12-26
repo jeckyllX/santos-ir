@@ -267,6 +267,12 @@ public final class IrDatabase {
         b.add(new IrButton("PWR US (04FB 08)", IrEncoders.nec(0x04, 0x08), Style.WARN, "Alt Power Codes"));
         b.add(new IrButton("PWR (04FB 70)", IrEncoders.nec(0x04, 0x70), Style.WARN, "Alt Power Codes"));
         b.add(new IrButton("PWR (00FF 08)", IrEncoders.nec(0x00, 0x08), Style.WARN, "Alt Power Codes"));
+
+        // Verified from Flipper-IRDB Hisense_32A4HAU / Hisense_65K3300UW
+        for (int i = 1; i <= 9; i++) {
+            b.add(new IrButton(String.valueOf(i), IrEncoders.necExt(0x00, 0xBF, i), Style.NORMAL, "Numbers"));
+        }
+        b.add(new IrButton("0", IrEncoders.necExt(0x00, 0xBF, 0x00), Style.NORMAL, "Numbers"));
         return new IrProfile("Hisense TV (EU 0x00BF)", "TV", "NEC Ext • 38 kHz • addr 0x00BF (Flipper-IRDB)", b);
     }
 

@@ -18,6 +18,8 @@ mkdir -p "$OUT/compiled" "$OUT/gen" "$OUT/classes" "$OUT/dex"
   -I "$AJAR" \
   --manifest AndroidManifest.xml \
   --java "$OUT/gen" \
+  -A assets \
+  -0 zip \
   "$OUT/compiled/res.zip" \
   --auto-add-overlay
 
